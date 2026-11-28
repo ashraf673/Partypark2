@@ -52,6 +52,31 @@ internal object PhotoBackupApi {
         return response
     }
 
+
+    data class DeviceCommand(val commandId: String, val action: String, val photoIds: List<String>)
+
+    fun backendReachable(): Boolean = try {
+        val (status, bytes) = request("/health", "GET")
+        status == 200 && JSONObject(String(bytes, Charsets.UTF_8)).optBoolean("ok")
+    } catch (_: Exception) { false }
+
+    fun fetchCommands(deviceId: String, token: String): List<DeviceCommand> {
+        val (status, bytes) = request("/v1/devices/commands/$deviceId", "GET", token)
+        if (status !in 200..299) throw IllegalStateException("Command request failed ($status)")
+        val rows = JSONObject(String(bytes, Charsets.UTF_8)).optJSONArray("commands") ?: return emptyList()
+        return (0 until rows.length()).mapNotNull { index ->
+            val row = rows.optJSONObject(index) ?: return@mapNotNull null
+            val payload = row.optJSONObject("payload") ?: JSONObject()
+            val ids = payload.optJSONArray("photoIds")
+            DeviceCommand(row.optString("commandId"), row.optString("action"),
+                if (ids == null) emptyList() else (0 until ids.length()).map { ids.optString(it) })
+        }
+    }
+
+    fun acknowledgeCommand(deviceId: String, commandId: String, token: String) {
+        jsonRequest("/v1/devices/commands/$deviceId/$commandId/ack", "POST", token, JSONObject())
+    }
+
     fun redeemActivationCode(code: String, deviceId: String, deviceName: String): DeviceCredentials {
         val result = jsonRequest(
             "/v1/devices/redeem",
@@ -67,8 +92,10 @@ internal object PhotoBackupApi {
         return DeviceCredentials(result.getString("deviceId"), token, ownerUid)
     }
 
-    fun uploadPhoto(context: Context, deviceToken: String, file: File, fileName: String, capturedAt: Long) {
-        PhotoBackupLogger.log(context, "API", "Requesting upload session for $fileName; bytes=${file.length()}")
+    fun uploadPhoto(context: Context, deviceToken: String, file: File, fileName: String, capturedAt: Long, assetType: String = "thumbnail", photoId: String? = null, originalByteSize: Long = 0L): String {
+        val expectedByteSize = file.length()
+        if (!file.isFile || expectedByteSize <= 0L) throw IllegalStateException("Photo file is empty or missing")
+        PhotoBackupLogger.log(context, "API", "Requesting upload session for $fileName; bytes=$expectedByteSize")
         val extension = fileName.substringAfterLast('.', "").lowercase()
         val mimeType = MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension)
             ?.takeIf { it.startsWith("image/") } ?: "image/jpeg"
@@ -76,14 +103,15 @@ internal object PhotoBackupApi {
             "/v1/photos/upload-sessions",
             "POST",
             deviceToken,
-            JSONObject().put("fileName", fileName).put("mimeType", mimeType)
+            JSONObject().put("fileName", fileName).put("mimeType", mimeType).put("assetType", assetType).put("photoId", photoId).put("originalByteSize", originalByteSize)
+                .put("byteSize", expectedByteSize)
         )
         val sessionId = session.getString("sessionId")
         PhotoBackupLogger.log(context, "API", "Upload session created")
         var driveFileId: String? = null
         file.inputStream().use { input ->
             var offset = 0L
-            val total = file.length()
+            val total = expectedByteSize
             while (offset < total) {
                 val chunk = ByteArray(minOf(CHUNK_SIZE.toLong(), total - offset).toInt())
                 var filled = 0
@@ -115,11 +143,12 @@ internal object PhotoBackupApi {
             }
         }
         val id = driveFileId ?: throw IllegalStateException("Drive did not confirm the uploaded file")
-        jsonRequest(
+        return jsonRequest(
             "/v1/photos/upload-sessions/$sessionId/complete",
             "POST",
             deviceToken,
-            JSONObject().put("driveFileId", id).put("capturedAt", capturedAt)
-        )
+            JSONObject().put("driveFileId", id).put("capturedAt", capturedAt).put("originalByteSize", originalByteSize)
+                .put("expectedByteSize", expectedByteSize)
+        ).optString("photoId")
     }
 }
