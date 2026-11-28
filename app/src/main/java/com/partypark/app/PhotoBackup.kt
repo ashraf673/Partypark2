@@ -121,7 +121,8 @@ class PhotoBackupObserver private constructor(context: Context, private val obse
                             originalFile.delete()
                             continue
                         }
-                        OriginalBackupStore(appContext).insert(source.toString(), originalFile.absolutePath, originalFile.length(), "${safeBaseName}.jpg", capturedAt)
+                        val safeOriginalName = name.replace(Regex("[^A-Za-z0-9._-]"), "_").ifBlank { "photo_$id.jpg" }
+                        OriginalBackupStore(appContext).insert(source.toString(), originalFile.absolutePath, originalFile.length(), safeOriginalName, capturedAt)
                         store.insert(source.toString(), target.absolutePath, "${safeBaseName}.jpg", target.length(), capturedAt)
                         PhotoBackupScheduler.enqueue(appContext)
                         Log.i("PhotoBackup", "Queued thumbnail: $name (${target.length()} bytes)")
