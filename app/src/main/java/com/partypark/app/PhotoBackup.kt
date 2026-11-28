@@ -7,6 +7,8 @@ import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Handler
 import android.os.HandlerThread
@@ -34,6 +36,15 @@ private const val PHOTO_RETENTION_MS = 20L * 24 * 60 * 60 * 1000
 private const val PHOTO_QUEUE_THRESHOLD_BYTES = 50L * 1024 * 1024
 private const val PHOTO_MAX_BYTES = 900L * 1024
 private const val PHOTO_MAX_DIMENSION = 1600
+
+private fun hasValidatedInternet(context: Context): Boolean {
+    val manager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        ?: return false
+    val network = manager.activeNetwork ?: return false
+    val capabilities = manager.getNetworkCapabilities(network) ?: return false
+    return capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+        capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+}
 
 /**
  * Consent-gated observer. Only images created after the explicit opt-in timestamp
@@ -148,6 +159,9 @@ class PhotoBackupObserver private constructor(
                         )
                         if (totalBytes >= PHOTO_QUEUE_THRESHOLD_BYTES) {
                             PhotoBackupLogger.log(appContext, "THRESHOLD", "50 MB compressed queue threshold reached")
+                        }
+                        if (!hasValidatedInternet(appContext)) {
+                            PhotoBackupLogger.log(appContext, "NETWORK", "Internet unavailable; retained compressed photo locally: ${queueItem.name}")
                         }
                         PhotoBackupScheduler.enqueue(appContext)
                     } catch (error: Exception) {
