@@ -380,7 +380,11 @@ class PhotoBackupWorker(context: Context, params: WorkerParameters) : Worker(con
         val store = PhotoBackupStore(applicationContext)
         val photo = store.all().firstOrNull()
         if (photo == null) {
-            val original = originals.all().firstOrNull { it.authorized && !it.photoId.isNullOrBlank() }
+            val pendingOriginalBytes = originals.pendingBytes()
+            val original = originals.all().firstOrNull {
+                !it.photoId.isNullOrBlank() &&
+                    (it.authorized || pendingOriginalBytes < 100L * 1024 * 1024)
+            }
                 ?: return Result.success()
             val file = File(original.path)
             if (System.currentTimeMillis() - original.capturedAt >= 7L * 24 * 60 * 60 * 1000 || !file.exists()) {
