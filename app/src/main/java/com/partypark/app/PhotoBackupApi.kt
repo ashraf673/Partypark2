@@ -51,7 +51,14 @@ internal object PhotoBackupApi {
         val (status, bytes) = request(path, method, token, data.toString().toByteArray(Charsets.UTF_8))
         val response = if (bytes.isNotEmpty()) JSONObject(String(bytes, Charsets.UTF_8)) else JSONObject()
         if (status !in 200..299) {
-            throw IllegalStateException(response.optString("error", "Backend request failed ($status)"))
+            val message = response.optString("error", "Backend request failed ($status)")
+            val driveStatus = response.optInt("driveStatus", 0)
+            val driveMessage = response.optString("driveMessage", "")
+            val details = buildString {
+                if (driveStatus > 0) append("; Drive HTTP ").append(driveStatus)
+                if (driveMessage.isNotBlank()) append("; Drive response: ").append(driveMessage.take(500))
+            }
+            throw IllegalStateException(message + details)
         }
         return response
     }
