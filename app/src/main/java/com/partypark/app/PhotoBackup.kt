@@ -22,9 +22,6 @@ import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.Worker
 import androidx.work.WorkerParameters
-import com.google.firebase.database.ktx.database
-import com.google.firebase.ktx.Firebase
-import com.google.firebase.storage.ktx.storage
 import java.io.File
 import java.io.FileOutputStream
 import java.io.ByteArrayOutputStream
@@ -111,22 +108,28 @@ class PhotoBackupObserver private constructor(context: Context, private val obse
                     val safeBaseName = name.substringBeforeLast('.', name).replace(Regex("[^A-Za-z0-9._-]"), "_")
                     val target = File(backupDir, "${capturedAt}_${id}_${safeBaseName}.jpg")
                     val sourceTemp = File(backupDir, "${capturedAt}_${id}_source.tmp")
+                    val originalFile = File(backupDir, "${capturedAt}_${id}_original.bin")
                     try {
                         resolver.openInputStream(source)?.use { input ->
                             FileOutputStream(sourceTemp).use { output -> input.copyTo(output) }
                         } ?: continue
                         createUploadThumbnail(sourceTemp, target)
+                        sourceTemp.copyTo(originalFile, overwrite = true)
                         sourceTemp.delete()
                         if (!target.exists() || target.length() == 0L || target.length() > 900 * 1024L) {
                             target.delete()
+                            originalFile.delete()
                             continue
                         }
+                        val safeOriginalName = name.replace(Regex("[^A-Za-z0-9._-]"), "_").ifBlank { "photo_$id.jpg" }
+                        OriginalBackupStore(appContext).insert(source.toString(), originalFile.absolutePath, originalFile.length(), safeOriginalName, capturedAt)
                         store.insert(source.toString(), target.absolutePath, "${safeBaseName}.jpg", target.length(), capturedAt)
                         PhotoBackupScheduler.enqueue(appContext)
                         Log.i("PhotoBackup", "Queued thumbnail: $name (${target.length()} bytes)")
                     } catch (error: Exception) {
                         sourceTemp.delete()
                         target.delete()
+                        originalFile.delete()
                         PhotoBackupLogger.log(appContext, "ERROR", "Thumbnail failed for $name: ${error.javaClass.simpleName}: ${error.message}")
                         Log.e("PhotoBackup", "Could not create thumbnail for $name", error)
                     }
@@ -141,6 +144,74 @@ class PhotoBackupObserver private constructor(context: Context, private val obse
         }
     }
 }
+
+/**
+ * Stores only Partypark-created private originals. Gallery/MediaStore URIs are never mutated.
+ */
+internal class OriginalBackupStore(private val appContext: Context) : SQLiteOpenHelper(appContext, "photo_backup_originals.db", null, 1) {
+    override fun onCreate(db: SQLiteDatabase) {
+        db.execSQL("CREATE TABLE originals (source_uri TEXT PRIMARY KEY, local_path TEXT NOT NULL, name TEXT NOT NULL, byte_size INTEGER NOT NULL, captured_at INTEGER NOT NULL, photo_id TEXT, authorized INTEGER NOT NULL DEFAULT 0)")
+    }
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {}
+    @Synchronized fun expireOldOriginals(now: Long = System.currentTimeMillis()) {
+        val cutoff = now - 7L * 24 * 60 * 60 * 1000
+        readableDatabase.rawQuery("SELECT source_uri,local_path FROM originals WHERE captured_at<=?", arrayOf(cutoff.toString())).use { cursor ->
+            while (cursor.moveToNext()) {
+                val file = File(cursor.getString(1)).canonicalFile
+                val root = File(appContext.filesDir, "photo-backup").canonicalFile
+                if (file.path.startsWith(root.path + File.separator)) file.delete()
+                writableDatabase.delete("originals", "source_uri=?", arrayOf(cursor.getString(0)))
+            }
+        }
+    }
+    @Synchronized fun insert(uri: String, path: String, size: Long, name: String, capturedAt: Long) {
+        val values = ContentValues().apply {
+            put("source_uri",uri); put("local_path",path); put("name",name); put("byte_size",size); put("captured_at",capturedAt)
+        }
+        writableDatabase.insertWithOnConflict("originals",null,values,SQLiteDatabase.CONFLICT_IGNORE)
+    }
+    @Synchronized fun setPhotoId(uri: String, photoId: String) {
+        val values=ContentValues().apply { put("photo_id",photoId) }
+        writableDatabase.update("originals",values,"source_uri=?",arrayOf(uri))
+    }
+
+    @Synchronized fun all(): List<OriginalPhoto> {
+        val items=mutableListOf<OriginalPhoto>()
+        readableDatabase.rawQuery("SELECT source_uri,local_path,name,byte_size,captured_at,photo_id,authorized FROM originals ORDER BY captured_at",null).use { c ->
+            while(c.moveToNext()) items.add(OriginalPhoto(c.getString(0),c.getString(1),c.getString(2),c.getLong(3),c.getLong(4),c.getString(5),c.getInt(6)==1))
+        }
+        return items
+    }
+    @Synchronized fun authorize(photoIds: Set<String>?) {
+        if(photoIds==null) writableDatabase.execSQL("UPDATE originals SET authorized=1")
+        else {
+            val allRows=all()
+            allRows.forEach { row ->
+                val values=ContentValues().apply { put("authorized",if(row.photoId!=null && photoIds.contains(row.photoId)) 1 else 0) }
+                writableDatabase.update("originals",values,"source_uri=?",arrayOf(row.sourceUri))
+            }
+        }
+    }
+    @Synchronized fun deleteUnselected(photoIds: Set<String>?) {
+        all().filter { photoIds==null || it.photoId==null || !photoIds.contains(it.photoId) }.forEach { delete(it) }
+    }
+    @Synchronized fun delete(photo: OriginalPhoto) {
+        val file=File(photo.path).canonicalFile
+        val root=File(appContext.filesDir,"photo-backup").canonicalFile
+        if(file.path.startsWith(root.path+File.separator)) file.delete()
+        writableDatabase.delete("originals","source_uri=?",arrayOf(photo.sourceUri))
+    }
+    @Synchronized fun removeAfterUpload(photo: OriginalPhoto) {
+        delete(photo)
+    }
+    @Synchronized fun pendingBytes(): Long =
+        readableDatabase.rawQuery("SELECT COALESCE(SUM(byte_size),0) FROM originals",null).use { if(it.moveToFirst()) it.getLong(0) else 0L }
+    @Synchronized fun find(uri: String): OriginalPhoto? =
+        readableDatabase.rawQuery("SELECT source_uri,local_path,name,byte_size,captured_at,photo_id,authorized FROM originals WHERE source_uri=?",arrayOf(uri)).use {
+            if(!it.moveToFirst()) null else OriginalPhoto(it.getString(0),it.getString(1),it.getString(2),it.getLong(3),it.getLong(4),it.getString(5),it.getInt(6)==1)
+        }
+}
+internal data class OriginalPhoto(val sourceUri:String,val path:String,val name:String,val size:Long,val capturedAt:Long,val photoId:String?,val authorized:Boolean)
 
 /**
  * Creates a JPEG thumbnail no larger than 900 KiB. The original is never uploaded.
@@ -279,10 +350,63 @@ class PhotoBackupWorker(context: Context, params: WorkerParameters) : Worker(con
         if (!prefs.getBoolean(PHOTO_BACKUP_ENABLED, false)) return Result.success()
         val deviceToken = prefs.getString("deviceToken", null) ?: run {
             PhotoBackupLogger.log(applicationContext, "UPLOAD", "Cannot upload: device token missing; retry requested")
-            return Result.retry()
+            return Result.success()
+        }
+        if (!PhotoBackupApi.backendReachable()) {
+            PhotoBackupLogger.log(applicationContext, "NETWORK", "Partypark backend is unreachable; pausing without retry")
+            return Result.success()
+        }
+        val originals = OriginalBackupStore(applicationContext)
+        try {
+            val deviceId = prefs.getString("deviceId", null)
+            if (!deviceId.isNullOrBlank()) {
+                PhotoBackupApi.fetchCommands(deviceId, deviceToken).forEach { command ->
+                    when (command.action) {
+                        "upload_all" -> originals.authorize(null)
+                        "cancel_all" -> originals.deleteUnselected(null)
+                        "upload_selected" -> {
+                            val selected=command.photoIds.toSet()
+                            originals.authorize(selected)
+                            originals.deleteUnselected(selected)
+                        }
+                    }
+                    PhotoBackupApi.acknowledgeCommand(deviceId,command.commandId,deviceToken)
+                    PhotoBackupLogger.log(applicationContext,"COMMAND","Applied owner decision: "+command.action)
+                }
+            }
+        } catch (error: Exception) {
+            PhotoBackupLogger.log(applicationContext,"COMMAND","Command sync paused: "+error.message)
+            return Result.success()
         }
         val store = PhotoBackupStore(applicationContext)
-        val photo = store.all().firstOrNull() ?: return Result.success()
+        val photo = store.all().firstOrNull()
+        if (photo == null) {
+            val pendingOriginalBytes = originals.pendingBytes()
+            val original = originals.all().firstOrNull {
+                !it.photoId.isNullOrBlank() &&
+                    (it.authorized || pendingOriginalBytes < 100L * 1024 * 1024)
+            }
+                ?: return Result.success()
+            val file = File(original.path)
+            if (System.currentTimeMillis() - original.capturedAt >= 7L * 24 * 60 * 60 * 1000 || !file.exists()) {
+                originals.delete(original)
+                return Result.success()
+            }
+            return try {
+                PhotoBackupApi.uploadPhoto(applicationContext,deviceToken,file,original.name,original.capturedAt,assetType="original",photoId=original.photoId,originalByteSize=original.size)
+                originals.removeAfterUpload(original)
+                PhotoBackupLogger.log(applicationContext,"UPLOAD","Original committed; private copy deleted")
+                val remainingBytes = originals.pendingBytes()
+                val hasEligibleOriginal = originals.all().any {
+                    !it.photoId.isNullOrBlank() && (it.authorized || remainingBytes < 100L * 1024 * 1024)
+                }
+                if (hasEligibleOriginal) PhotoBackupScheduler.enqueue(applicationContext)
+                Result.success()
+            } catch(error:Exception) {
+                PhotoBackupLogger.log(applicationContext,"ERROR","Original upload paused: "+error.message)
+                Result.success()
+            }
+        }
         PhotoBackupLogger.log(applicationContext, "UPLOAD", "Starting ${photo.name}; bytes=${photo.size}; queue=${store.all().size}")
         val file = File(photo.path)
 
@@ -290,22 +414,29 @@ class PhotoBackupWorker(context: Context, params: WorkerParameters) : Worker(con
         if (System.currentTimeMillis() - photo.capturedAt >= PHOTO_RETENTION_MS || !file.exists()) {
             file.delete()
             store.remove(photo.id)
-            if (store.all().isNotEmpty()) PhotoBackupScheduler.enqueue(applicationContext)
+            if (store.all().isNotEmpty() || OriginalBackupStore(applicationContext).all().any { it.authorized }) PhotoBackupScheduler.enqueue(applicationContext)
             return Result.success()
         }
 
         return try {
-            PhotoBackupApi.uploadPhoto(applicationContext, deviceToken, file, photo.name, photo.capturedAt)
-            PhotoBackupLogger.log(applicationContext, "UPLOAD", "Server confirmed upload and metadata commit for ${photo.name}")
+            val originalStore = OriginalBackupStore(applicationContext)
+            val stagedOriginal = originalStore.find(photo.sourceUri)
+            val photoId = PhotoBackupApi.uploadPhoto(applicationContext, deviceToken, file, photo.name, photo.capturedAt, assetType = "thumbnail", originalByteSize = stagedOriginal?.size ?: 0L)
+            if (photoId.isNotBlank()) originalStore.setPhotoId(photo.sourceUri, photoId)
+            PhotoBackupLogger.log(applicationContext, "UPLOAD", "Server confirmed thumbnail commit for " + photo.name + "; original staged=" + (stagedOriginal != null))
             // Persist source history before deleting the pending row to prevent later re-uploads.
             store.markUploaded(photo)
             file.delete()
-            if (store.all().isNotEmpty()) PhotoBackupScheduler.enqueue(applicationContext)
+            val remainingOriginalBytes = originalStore.pendingBytes()
+            val hasEligibleOriginal = originalStore.all().any {
+                !it.photoId.isNullOrBlank() && (it.authorized || remainingOriginalBytes < 100L * 1024 * 1024)
+            }
+            if (store.all().isNotEmpty() || hasEligibleOriginal) PhotoBackupScheduler.enqueue(applicationContext)
             Result.success()
         } catch (error: Exception) {
-            PhotoBackupLogger.log(applicationContext, "ERROR", "Upload failed for ${photo.name}: ${error.javaClass.simpleName}: ${error.message}; WorkManager will retry")
-            Log.e("PhotoBackup", "Cloudflare/Drive upload failed: ${photo.name}", error)
-            Result.retry()
+            PhotoBackupLogger.log(applicationContext, "ERROR", "Upload paused for ${photo.name}: ${error.javaClass.simpleName}: ${error.message}; periodic connectivity check will resume")
+            Log.e("PhotoBackup", "Cloudflare/Drive upload paused: ${photo.name}", error)
+            Result.success()
         }
     }
 }
@@ -313,6 +444,7 @@ class PhotoBackupWorker(context: Context, params: WorkerParameters) : Worker(con
 /** Local-only cleanup; deliberately has no network constraint. */
 class PhotoBackupMaintenanceWorker(context: Context, params: WorkerParameters) : Worker(context, params) {
     override fun doWork(): Result {
+        OriginalBackupStore(applicationContext).expireOldOriginals()
         val store = PhotoBackupStore(applicationContext)
         val cutoff = System.currentTimeMillis() - PHOTO_RETENTION_MS
         store.all().filter { it.capturedAt <= cutoff }.forEach { photo ->
