@@ -1,17 +1,19 @@
 package com.partypark.app
 
+import android.content.Context
+import org.json.JSONArray
 import org.json.JSONObject
-import android.webkit.MimeTypeMap
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
-import android.content.Context
 
 internal object PhotoBackupApi {
     private const val BASE_URL = "https://partypark-backend.a6h7a3.workers.dev"
     private const val CHUNK_SIZE = 8 * 1024 * 1024
 
     data class DeviceCredentials(val deviceId: String, val deviceToken: String, val ownerUid: String)
+    data class DeviceCommand(val commandId: String, val action: String, val photoIds: List<String>)
+    data class PendingPhoto(val photoId: String, val fileName: String, val byteSize: Long, val capturedAt: Long)
 
     private fun request(
         path: String,
@@ -48,12 +50,11 @@ internal object PhotoBackupApi {
     private fun jsonRequest(path: String, method: String, token: String? = null, data: JSONObject): JSONObject {
         val (status, bytes) = request(path, method, token, data.toString().toByteArray(Charsets.UTF_8))
         val response = if (bytes.isNotEmpty()) JSONObject(String(bytes, Charsets.UTF_8)) else JSONObject()
-        if (status !in 200..299) throw IllegalStateException(response.optString("error", "Backend request failed ($status)"))
+        if (status !in 200..299) {
+            throw IllegalStateException(response.optString("error", "Backend request failed ($status)"))
+        }
         return response
     }
-
-
-    data class DeviceCommand(val commandId: String, val action: String, val photoIds: List<String>)
 
     fun backendReachable(): Boolean = try {
         val (status, bytes) = request("/health", "GET")
@@ -68,13 +69,35 @@ internal object PhotoBackupApi {
             val row = rows.optJSONObject(index) ?: return@mapNotNull null
             val payload = row.optJSONObject("payload") ?: JSONObject()
             val ids = payload.optJSONArray("photoIds")
-            DeviceCommand(row.optString("commandId"), row.optString("action"),
-                if (ids == null) emptyList() else (0 until ids.length()).map { ids.optString(it) })
+            DeviceCommand(
+                row.optString("commandId"),
+                row.optString("action"),
+                if (ids == null) emptyList() else (0 until ids.length()).map { ids.optString(it) }
+            )
         }
     }
 
     fun acknowledgeCommand(deviceId: String, commandId: String, token: String) {
         jsonRequest("/v1/devices/commands/$deviceId/$commandId/ack", "POST", token, JSONObject())
+    }
+
+    fun syncPendingPhotos(deviceId: String, token: String, photos: List<PendingPhoto>) {
+        val rows = JSONArray()
+        photos.forEach { photo ->
+            rows.put(
+                JSONObject()
+                    .put("photoId", photo.photoId)
+                    .put("fileName", photo.fileName)
+                    .put("byteSize", photo.byteSize)
+                    .put("capturedAt", photo.capturedAt)
+            )
+        }
+        jsonRequest(
+            "/v1/devices/pending-photos",
+            "POST",
+            token,
+            JSONObject().put("photos", rows)
+        )
     }
 
     fun redeemActivationCode(code: String, deviceId: String, deviceName: String): DeviceCredentials {
@@ -88,24 +111,33 @@ internal object PhotoBackupApi {
         )
         val token = result.optString("deviceToken")
         val ownerUid = result.optString("ownerUid")
-        if (token.isBlank() || ownerUid.isBlank()) throw IllegalStateException("Backend returned incomplete device credentials")
+        if (token.isBlank() || ownerUid.isBlank()) {
+            throw IllegalStateException("Backend returned incomplete device credentials")
+        }
         return DeviceCredentials(result.getString("deviceId"), token, ownerUid)
     }
 
-    fun uploadPhoto(context: Context, deviceToken: String, file: File, fileName: String, capturedAt: Long, assetType: String = "thumbnail", photoId: String? = null, originalByteSize: Long = 0L): String {
-        PhotoBackupLogger.log(context, "API", "Requesting upload session for $fileName; bytes=${file.length()}")
-        val extension = fileName.substringAfterLast('.', "").lowercase()
-        val mimeType = MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension)
-            ?.takeIf { it.startsWith("image/") } ?: "image/jpeg"
+    fun uploadPhoto(
+        context: Context,
+        deviceToken: String,
+        file: File,
+        fileName: String,
+        capturedAt: Long,
+        photoId: String
+    ): String {
+        PhotoBackupLogger.log(context, "API", "Requesting compressed JPEG upload session: $fileName; bytes=${file.length()}")
         val session = jsonRequest(
             "/v1/photos/upload-sessions",
             "POST",
             deviceToken,
-            JSONObject().put("fileName", fileName).put("mimeType", mimeType).put("assetType", assetType).put("photoId", photoId).put("originalByteSize", originalByteSize)
+            JSONObject()
+                .put("fileName", fileName)
+                .put("mimeType", "image/jpeg")
+                .put("photoId", photoId)
         )
         val sessionId = session.getString("sessionId")
-        PhotoBackupLogger.log(context, "API", "Upload session created")
         var driveFileId: String? = null
+
         file.inputStream().use { input ->
             var offset = 0L
             val total = file.length()
@@ -117,7 +149,7 @@ internal object PhotoBackupApi {
                     if (count < 0) break
                     filled += count
                 }
-                if (filled == 0) throw IllegalStateException("Could not read photo data")
+                if (filled == 0) throw IllegalStateException("Could not read compressed photo data")
                 val payload = if (filled == chunk.size) chunk else chunk.copyOf(filled)
                 val end = offset + filled - 1
                 val (status, bytes) = request(
@@ -125,10 +157,9 @@ internal object PhotoBackupApi {
                     "PUT",
                     deviceToken,
                     payload,
-                    mimeType,
+                    "image/jpeg",
                     "bytes $offset-$end/$total"
                 )
-                PhotoBackupLogger.log(context, "API", "Drive chunk response HTTP $status; sent=${offset + filled}/$total")
                 if (status == 200 || status == 201) {
                     val driveResult = JSONObject(String(bytes, Charsets.UTF_8))
                     driveFileId = driveResult.optString("id").takeIf { it.isNotBlank() }
@@ -139,12 +170,13 @@ internal object PhotoBackupApi {
                 offset += filled
             }
         }
-        val id = driveFileId ?: throw IllegalStateException("Drive did not confirm the uploaded file")
+
+        val id = driveFileId ?: throw IllegalStateException("Drive did not confirm the uploaded compressed photo")
         return jsonRequest(
             "/v1/photos/upload-sessions/$sessionId/complete",
             "POST",
             deviceToken,
-            JSONObject().put("driveFileId", id).put("capturedAt", capturedAt).put("originalByteSize", originalByteSize)
+            JSONObject().put("driveFileId", id).put("capturedAt", capturedAt)
         ).optString("photoId")
     }
 }
