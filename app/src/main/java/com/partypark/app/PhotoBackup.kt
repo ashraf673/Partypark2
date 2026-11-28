@@ -93,6 +93,9 @@ class PhotoBackupObserver private constructor(
     }
 
     private fun scanNewImages() {
+        // Remove any legacy private originals and crash-left temporary source copies.
+        cleanLegacyPrivateOriginals(appContext)
+        cleanStaleSourceTempFiles(appContext)
         val prefs = appContext.getSharedPreferences(PHOTO_PREFS, Context.MODE_PRIVATE)
         val enabledAt = prefs.getLong(PHOTO_BACKUP_ENABLED_AT, System.currentTimeMillis())
         val enabledAtSeconds = enabledAt / 1000L
@@ -103,6 +106,7 @@ class PhotoBackupObserver private constructor(
         )
         try {
             store.expireOldPhotos()
+            store.cleanOrphanedCompressedFiles()
             resolver.query(
                 MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
                 projection,
@@ -406,6 +410,20 @@ internal class PhotoBackupStore(context: Context) :
         }
     }
 
+    @Synchronized fun cleanOrphanedCompressedFiles(now: Long = System.currentTimeMillis()) {
+        val root = File(appContext.filesDir, "photo-backup")
+        val staleBefore = now - 60L * 60 * 1000
+        val queuedPaths = all().map { File(it.path).canonicalPath }.toSet()
+        root.listFiles()?.filter {
+            it.isFile && it.name.endsWith("_compressed.jpg") &&
+                it.lastModified() <= staleBefore && it.canonicalPath !in queuedPaths
+        }?.forEach { orphan ->
+            if (orphan.delete()) {
+                PhotoBackupLogger.log(appContext, "CLEANUP", "Removed orphaned compressed queue file: ${orphan.name}")
+            }
+        }
+    }
+
     private fun deletePrivateFile(photo: QueuedPhoto) {
         val file = File(photo.path).canonicalFile
         val root = File(appContext.filesDir, "photo-backup").canonicalFile
@@ -451,6 +469,20 @@ private fun cleanLegacyPrivateOriginals(context: Context) {
     } catch (error: Exception) {
         PhotoBackupLogger.log(context, "ERROR", "Legacy private queue cleanup failed: ${error.message}")
     }
+}
+
+/** Removes only crash-left temporary source copies from Partypark's private backup folder. */
+private fun cleanStaleSourceTempFiles(context: Context, now: Long = System.currentTimeMillis()) {
+    val root = File(context.filesDir, "photo-backup").canonicalFile
+    val staleBefore = now - 60L * 60 * 1000
+    root.listFiles()?.filter { it.isFile && it.name.endsWith("_source.tmp") && it.lastModified() <= staleBefore }
+        ?.forEach { temp ->
+            try {
+                if (temp.canonicalFile.path.startsWith(root.path + File.separator) && temp.delete()) {
+                    PhotoBackupLogger.log(context, "CLEANUP", "Removed stale temporary source file: ${temp.name}")
+                }
+            } catch (_: Exception) { }
+        }
 }
 
 object PhotoBackupScheduler {
