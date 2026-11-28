@@ -331,7 +331,7 @@ internal class PhotoBackupStore(context: Context) :
     @Synchronized fun all(): List<QueuedPhoto> {
         val rows = mutableListOf<QueuedPhoto>()
         readableDatabase.rawQuery(
-            "SELECT id,source_uri,local_path,name,size,captured_at,photo_id,authorized,queued_at FROM queue ORDER BY captured_at ASC",
+            "SELECT id,source_uri,local_path,name,size,captured_at,photo_id,authorized,queued_at FROM queue ORDER BY queued_at ASC,captured_at ASC",
             null
         ).use { c ->
             while (c.moveToNext()) {
@@ -386,14 +386,36 @@ internal class PhotoBackupStore(context: Context) :
     }
 
     @Synchronized fun deleteAllPrivateCopies() {
-        all().forEach { deletePrivateFile(it) }
-        writableDatabase.delete("queue", null, null)
+        val discarded = all()
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            val now = System.currentTimeMillis()
+            discarded.forEach { photo ->
+                rememberSourceAsHandled(db, photo, now)
+                deletePrivateFile(photo)
+            }
+            db.delete("queue", null, null)
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
     }
 
     @Synchronized fun deleteUnselected(photoIds: Set<String>) {
-        all().filter { !photoIds.contains(it.photoId) }.forEach { photo ->
-            deletePrivateFile(photo)
-            writableDatabase.delete("queue", "id=?", arrayOf(photo.id.toString()))
+        val discarded = all().filter { !photoIds.contains(it.photoId) }
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            val now = System.currentTimeMillis()
+            discarded.forEach { photo ->
+                rememberSourceAsHandled(db, photo, now)
+                deletePrivateFile(photo)
+                db.delete("queue", "id=?", arrayOf(photo.id.toString()))
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
         }
     }
 
@@ -403,11 +425,29 @@ internal class PhotoBackupStore(context: Context) :
 
     @Synchronized fun expireOldPhotos(now: Long = System.currentTimeMillis()) {
         val cutoff = now - PHOTO_RETENTION_MS
-        all().filter { it.queuedAt <= cutoff }.forEach { photo ->
-            deletePrivateFile(photo)
-            writableDatabase.delete("queue", "id=?", arrayOf(photo.id.toString()))
-            PhotoBackupLogger.log(appContext, "EXPIRE", "Compressed queued photo expired: ${photo.name}")
+        val expired = all().filter { it.queuedAt <= cutoff }
+        if (expired.isEmpty()) return
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            expired.forEach { photo ->
+                rememberSourceAsHandled(db, photo, now)
+                deletePrivateFile(photo)
+                db.delete("queue", "id=?", arrayOf(photo.id.toString()))
+                PhotoBackupLogger.log(appContext, "EXPIRE", "Compressed queued photo expired: ${photo.name}")
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
         }
+    }
+
+    private fun rememberSourceAsHandled(db: SQLiteDatabase, photo: QueuedPhoto, timestamp: Long) {
+        val values = ContentValues().apply {
+            put("source_uri", photo.sourceUri)
+            put("uploaded_at", timestamp)
+        }
+        db.insertWithOnConflict("uploaded_sources", null, values, SQLiteDatabase.CONFLICT_REPLACE)
     }
 
     @Synchronized fun cleanOrphanedCompressedFiles(now: Long = System.currentTimeMillis()) {
