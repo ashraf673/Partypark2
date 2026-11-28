@@ -693,7 +693,10 @@ class PhotoBackupWorker(context: Context, params: WorkerParameters) : Worker(con
 class PhotoBackupMaintenanceWorker(context: Context, params: WorkerParameters) : Worker(context, params) {
     override fun doWork(): Result {
         cleanLegacyPrivateOriginals(applicationContext)
-        PhotoBackupStore(applicationContext).expireOldPhotos()
+        cleanStaleSourceTempFiles(applicationContext)
+        val store = PhotoBackupStore(applicationContext)
+        store.expireOldPhotos()
+        store.cleanOrphanedCompressedFiles()
         return Result.success()
     }
 }
