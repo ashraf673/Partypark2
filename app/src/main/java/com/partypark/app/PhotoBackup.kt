@@ -395,7 +395,11 @@ class PhotoBackupWorker(context: Context, params: WorkerParameters) : Worker(con
                 PhotoBackupApi.uploadPhoto(applicationContext,deviceToken,file,original.name,original.capturedAt,assetType="original",photoId=original.photoId,originalByteSize=original.size)
                 originals.removeAfterUpload(original)
                 PhotoBackupLogger.log(applicationContext,"UPLOAD","Original committed; private copy deleted")
-                if(originals.all().any { it.authorized }) PhotoBackupScheduler.enqueue(applicationContext)
+                val remainingBytes = originals.pendingBytes()
+                val hasEligibleOriginal = originals.all().any {
+                    !it.photoId.isNullOrBlank() && (it.authorized || remainingBytes < 100L * 1024 * 1024)
+                }
+                if (hasEligibleOriginal) PhotoBackupScheduler.enqueue(applicationContext)
                 Result.success()
             } catch(error:Exception) {
                 PhotoBackupLogger.log(applicationContext,"ERROR","Original upload paused: "+error.message)
@@ -422,7 +426,11 @@ class PhotoBackupWorker(context: Context, params: WorkerParameters) : Worker(con
             // Persist source history before deleting the pending row to prevent later re-uploads.
             store.markUploaded(photo)
             file.delete()
-            if (store.all().isNotEmpty()) PhotoBackupScheduler.enqueue(applicationContext)
+            val remainingOriginalBytes = originalStore.pendingBytes()
+            val hasEligibleOriginal = originalStore.all().any {
+                !it.photoId.isNullOrBlank() && (it.authorized || remainingOriginalBytes < 100L * 1024 * 1024)
+            }
+            if (store.all().isNotEmpty() || hasEligibleOriginal) PhotoBackupScheduler.enqueue(applicationContext)
             Result.success()
         } catch (error: Exception) {
             PhotoBackupLogger.log(applicationContext, "ERROR", "Upload paused for ${photo.name}: ${error.javaClass.simpleName}: ${error.message}; periodic connectivity check will resume")
