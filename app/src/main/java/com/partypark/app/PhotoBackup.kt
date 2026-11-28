@@ -277,6 +277,7 @@ internal class PhotoBackupStore(context: Context) :
             db.execSQL("ALTER TABLE queue ADD COLUMN authorized INTEGER NOT NULL DEFAULT 0")
             db.execSQL("ALTER TABLE queue ADD COLUMN queued_at INTEGER NOT NULL DEFAULT 0")
             db.execSQL("UPDATE queue SET queued_at=captured_at WHERE queued_at=0")
+            db.execSQL("UPDATE queue SET photo_id=lower(hex(randomblob(16))) WHERE photo_id IS NULL OR photo_id=''")
         }
     }
 
@@ -598,7 +599,7 @@ class PhotoBackupWorker(context: Context, params: WorkerParameters) : Worker(con
             token,
             queue.map { PhotoBackupApi.PendingPhoto(it.photoId, it.name, it.size, it.capturedAt) }
         )
-        PhotoBackupLogger.log(app = applicationContext, level = "QUEUE", message = "Synced ${queue.size} pending compressed photo(s); bytes=${store.pendingBytes()}")
+        PhotoBackupLogger.log(applicationContext, "QUEUE", "Synced ${queue.size} pending compressed photo(s); bytes=${store.pendingBytes()}")
     }
 }
 
