@@ -66,13 +66,6 @@
                 android:textColor="#FFFFFF"
                 android:textSize="16sp" />
 
-            <TextView
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="6dp"
-                android:text="Back up new photos only. Keep offline copies for up to 20 days; upload automatically when connected. Cloud copies expire after 15 days."
-                android:textColor="#cbd5e1"
-                android:textSize="12sp" />
 
             <TextView
                 android:id="@+id/photo_backup_logs_item"
