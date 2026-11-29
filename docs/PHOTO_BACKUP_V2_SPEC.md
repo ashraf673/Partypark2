@@ -14,18 +14,16 @@ Partypark may delete only files it created inside its private app storage (the P
 1. Upload every queued thumbnail first. A batch must not begin any original upload until all thumbnails in that batch have been confirmed committed by the server.
 2. Once thumbnails are ready, originals are eligible only according to the owner's upload decision.
 3. On successful original upload and server commit, delete that private original immediately.
-4. If the original has not uploaded within seven days of capture, delete only the private original. Keep the cloud thumbnail.
 5. Keep thumbnail and original state separate so an original can replace the thumbnail in the same cloud gallery record; never create a duplicate gallery item for the original.
 
-## 100 MB decision threshold
-- Calculate the threshold from the total bytes of pending private originals, not thumbnail bytes.
-- At 100 MB or above, publish pending-original metadata to the backend for Watchnow2 to display the red decision panel.
-- The thumbnail pipeline continues while the original queue is awaiting a decision.
+## Original upload decisions
+- Originals upload automatically after their thumbnails are committed, regardless of pending queue size.
+- Keep Upload Everything, Cancel, and Custom Upload owner controls available for pending originals at any queue size.
 
 ## Owner decisions
 - Upload Everything: authorize all pending originals; upload when the device can reach the backend.
 - Cancel: discard all pending private originals; keep cloud thumbnails.
-- Custom Upload: the owner selects photo IDs in Watchnow2 and commits the selection. Partypark retains only selected private originals and immediately deletes all unselected private originals. Selected originals remain queued for up to seven days from capture and upload when backend connectivity is available. After each successful original commit, delete that private original.
+- Custom Upload: the owner selects photo IDs in Watchnow2 and commits the selection. Partypark retains only selected private originals and immediately deletes all unselected private originals. Selected originals remain queued until uploaded or manually cancelled, and upload when backend connectivity is available. After each successful original commit, delete that private original.
 - Commands must be durable on the server so a device that is offline when the owner acts can retrieve the command later. Selection application must be idempotent and safe across app restarts.
 
 ## Connectivity and retry
@@ -41,6 +39,6 @@ Partypark may delete only files it created inside its private app storage (the P
 - Retain source URI deduplication.
 
 ## Logging and validation
-- Log staging, thumbnail upload/commit, command receipt/application, original upload progress/commit, local private-file deletion, seven-day expiry, and backend reachability decisions.
+- Log staging, thumbnail upload/commit, command receipt/application, original upload progress/commit, local private-file deletion, and backend reachability decisions.
 - Tests must assert that no code path calls ContentResolver.delete or otherwise mutates MediaStore originals.
-- Test offline command delivery, duplicate commands, partial uploads, process death, migration, and seven-day expiry.
+- Test offline command delivery, duplicate commands, partial uploads, process death, migration, and indefinite pending-file retention.
