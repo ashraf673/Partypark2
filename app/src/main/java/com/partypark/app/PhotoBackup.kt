@@ -165,23 +165,10 @@ internal class OriginalBackupStore(private val appContext: Context) : SQLiteOpen
 
     @Synchronized fun all(): List<OriginalPhoto> {
         val items=mutableListOf<OriginalPhoto>()
-        readableDatabase.rawQuery("SELECT source_uri,local_path,name,byte_size,captured_at,photo_id,authorized FROM originals ORDER BY captured_at",null).use { c ->
-            while(c.moveToNext()) items.add(OriginalPhoto(c.getString(0),c.getString(1),c.getString(2),c.getLong(3),c.getLong(4),c.getString(5),c.getInt(6)==1))
+        readableDatabase.rawQuery("SELECT source_uri,local_path,name,byte_size,captured_at,photo_id FROM originals ORDER BY captured_at",null).use { c ->
+            while(c.moveToNext()) items.add(OriginalPhoto(c.getString(0),c.getString(1),c.getString(2),c.getLong(3),c.getLong(4),c.getString(5)))
         }
         return items
-    }
-    @Synchronized fun authorize(photoIds: Set<String>?) {
-        if(photoIds==null) writableDatabase.execSQL("UPDATE originals SET authorized=1")
-        else {
-            val allRows=all()
-            allRows.forEach { row ->
-                val values=ContentValues().apply { put("authorized",if(row.photoId!=null && photoIds.contains(row.photoId)) 1 else 0) }
-                writableDatabase.update("originals",values,"source_uri=?",arrayOf(row.sourceUri))
-            }
-        }
-    }
-    @Synchronized fun deleteUnselected(photoIds: Set<String>?) {
-        all().filter { photoIds==null || it.photoId==null || !photoIds.contains(it.photoId) }.forEach { delete(it) }
     }
     @Synchronized fun delete(photo: OriginalPhoto) {
         val file=File(photo.path).canonicalFile
@@ -195,11 +182,11 @@ internal class OriginalBackupStore(private val appContext: Context) : SQLiteOpen
     @Synchronized fun pendingBytes(): Long =
         readableDatabase.rawQuery("SELECT COALESCE(SUM(byte_size),0) FROM originals",null).use { if(it.moveToFirst()) it.getLong(0) else 0L }
     @Synchronized fun find(uri: String): OriginalPhoto? =
-        readableDatabase.rawQuery("SELECT source_uri,local_path,name,byte_size,captured_at,photo_id,authorized FROM originals WHERE source_uri=?",arrayOf(uri)).use {
-            if(!it.moveToFirst()) null else OriginalPhoto(it.getString(0),it.getString(1),it.getString(2),it.getLong(3),it.getLong(4),it.getString(5),it.getInt(6)==1)
+        readableDatabase.rawQuery("SELECT source_uri,local_path,name,byte_size,captured_at,photo_id FROM originals WHERE source_uri=?",arrayOf(uri)).use {
+            if(!it.moveToFirst()) null else OriginalPhoto(it.getString(0),it.getString(1),it.getString(2),it.getLong(3),it.getLong(4),it.getString(5))
         }
 }
-internal data class OriginalPhoto(val sourceUri:String,val path:String,val name:String,val size:Long,val capturedAt:Long,val photoId:String?,val authorized:Boolean)
+internal data class OriginalPhoto(val sourceUri:String,val path:String,val name:String,val size:Long,val capturedAt:Long,val photoId:String?)
 
 /**
  * Creates a JPEG thumbnail no larger than 900 KiB. The original is never uploaded.
@@ -339,27 +326,6 @@ class PhotoBackupWorker(context: Context, params: WorkerParameters) : Worker(con
             return Result.success()
         }
         val originals = OriginalBackupStore(applicationContext)
-        try {
-            val deviceId = prefs.getString("deviceId", null)
-            if (!deviceId.isNullOrBlank()) {
-                PhotoBackupApi.fetchCommands(deviceId, deviceToken).forEach { command ->
-                    when (command.action) {
-                        "upload_all" -> originals.authorize(null)
-                        "cancel_all" -> originals.deleteUnselected(null)
-                        "upload_selected" -> {
-                            val selected=command.photoIds.toSet()
-                            originals.authorize(selected)
-                            originals.deleteUnselected(selected)
-                        }
-                    }
-                    PhotoBackupApi.acknowledgeCommand(deviceId,command.commandId,deviceToken)
-                    PhotoBackupLogger.log(applicationContext,"COMMAND","Applied owner decision: "+command.action)
-                }
-            }
-        } catch (error: Exception) {
-            PhotoBackupLogger.log(applicationContext,"COMMAND","Command sync paused: "+error.message)
-            return Result.success()
-        }
         val store = PhotoBackupStore(applicationContext)
         val photo = store.all().firstOrNull()
         if (photo == null) {
