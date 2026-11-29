@@ -28,7 +28,6 @@
         app:layout_constraintEnd_toEndOf="parent"
         app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintTop_toBottomOf="@id/settings_title">
-
         <TextView
             android:id="@+id/improve_connectivity_item"
             android:layout_width="match_parent"
@@ -40,7 +39,7 @@
     </com.google.android.material.card.MaterialCardView>
 
     <com.google.android.material.card.MaterialCardView
-        android:id="@+id/photo_backup_card"
+        android:id="@+id/developer_options_card"
         android:layout_width="0dp"
         android:layout_height="wrap_content"
         android:layout_marginStart="20dp"
@@ -51,34 +50,14 @@
         app:layout_constraintEnd_toEndOf="parent"
         app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintTop_toBottomOf="@id/improve_card">
-
-        <LinearLayout
+        <TextView
+            android:id="@+id/developer_options_item"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:orientation="vertical"
-            android:padding="16dp">
-
-            <com.google.android.material.switchmaterial.SwitchMaterial
-                android:id="@+id/photo_backup_switch"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:text="Automatic photo backup"
-                android:textColor="#FFFFFF"
-                android:textSize="16sp" />
-
-
-            <TextView
-                android:id="@+id/photo_backup_logs_item"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="8dp"
-                android:padding="14dp"
-                android:text="View Photo Backup Logs"
-                android:textColor="#A78BFA"
-                android:textSize="14sp"
-                android:clickable="true"
-                android:focusable="true" />
-        </LinearLayout>
+            android:padding="18dp"
+            android:text="Developer Options  ›"
+            android:textColor="#FFFFFF"
+            android:textSize="16sp" />
     </com.google.android.material.card.MaterialCardView>
 
     <LinearLayout
@@ -91,7 +70,6 @@
         app:layout_constraintBottom_toBottomOf="parent"
         app:layout_constraintEnd_toEndOf="parent"
         app:layout_constraintStart_toStartOf="parent">
-
         <TextView
             android:id="@+id/nav_home"
             android:layout_width="0dp"
@@ -101,7 +79,6 @@
             android:text="Home"
             android:textColor="#64748b"
             android:textSize="14sp" />
-
         <TextView
             android:id="@+id/nav_settings"
             android:layout_width="0dp"
@@ -112,5 +89,4 @@
             android:textColor="#a78bfa"
             android:textSize="14sp" />
     </LinearLayout>
-
 </androidx.constraintlayout.widget.ConstraintLayout>
