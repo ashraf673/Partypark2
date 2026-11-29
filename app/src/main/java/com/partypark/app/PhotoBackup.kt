@@ -45,6 +45,11 @@ class PhotoBackupObserver private constructor(context: Context, private val obse
     fun start() {
         val prefs = appContext.getSharedPreferences(PHOTO_PREFS, Context.MODE_PRIVATE)
         if (!prefs.getBoolean(PHOTO_BACKUP_ENABLED, false)) return
+        // Remove private original copies left by older app versions; only thumbnails remain in the new design.
+        appContext.filesDir.resolve("photo-backup").listFiles()
+            ?.filter { it.name.endsWith("_original.bin") || it.name.endsWith("_source.tmp") }
+            ?.forEach { it.delete() }
+        appContext.deleteDatabase("photo_backup_originals.db")
         resolver.registerContentObserver(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, true, this)
         observerHandler.post { scanNewImages() }
     }
