@@ -164,7 +164,7 @@ class StreamService : Service() {
 
             deviceRef.runTransaction(object : Transaction.Handler {
                 override fun doTransaction(currentData: MutableData): Transaction.Result {
-                    if (!currentData.exists()) return Transaction.abort()
+                    if (currentData.value == null) return Transaction.abort()
                     status.forEach { (key, value) -> currentData.child(key).value = value }
                     return Transaction.success(currentData)
                 }
