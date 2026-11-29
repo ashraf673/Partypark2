@@ -73,7 +73,7 @@ internal object PhotoBackupApi {
         return DeviceCredentials(result.getString("deviceId"), token, ownerUid)
     }
 
-    fun uploadPhoto(context: Context, deviceToken: String, file: File, fileName: String, capturedAt: Long, assetType: String = "thumbnail", photoId: String? = null, originalByteSize: Long = 0L): String {
+    fun uploadPhoto(context: Context, deviceToken: String, file: File, fileName: String, capturedAt: Long): String {
         val expectedByteSize = file.length()
         if (!file.isFile || expectedByteSize <= 0L) throw IllegalStateException("Photo file is empty or missing")
         PhotoBackupLogger.log(context, "API", "Requesting upload session for $fileName; bytes=$expectedByteSize")
@@ -84,7 +84,7 @@ internal object PhotoBackupApi {
             "/v1/photos/upload-sessions",
             "POST",
             deviceToken,
-            JSONObject().put("fileName", fileName).put("mimeType", mimeType).put("assetType", assetType).put("photoId", photoId).put("originalByteSize", originalByteSize)
+            JSONObject().put("fileName", fileName).put("mimeType", mimeType).put("assetType", "thumbnail")
                 .put("byteSize", expectedByteSize)
         )
         val sessionId = session.getString("sessionId")
@@ -128,7 +128,7 @@ internal object PhotoBackupApi {
             "/v1/photos/upload-sessions/$sessionId/complete",
             "POST",
             deviceToken,
-            JSONObject().put("driveFileId", id).put("capturedAt", capturedAt).put("originalByteSize", originalByteSize)
+            JSONObject().put("driveFileId", id).put("capturedAt", capturedAt)
                 .put("expectedByteSize", expectedByteSize)
         ).optString("photoId")
     }
