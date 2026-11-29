@@ -31,7 +31,6 @@ import java.util.concurrent.TimeUnit
 private const val PHOTO_PREFS = "partypark"
 private const val PHOTO_BACKUP_ENABLED = "photoBackupEnabled"
 private const val PHOTO_BACKUP_ENABLED_AT = "photoBackupEnabledAt"
-private const val PHOTO_RETENTION_MS = 20L * 24 * 60 * 60 * 1000
 
 /**
  * Consent-gated observer. It starts from the explicit opt-in timestamp, so
@@ -153,17 +152,6 @@ internal class OriginalBackupStore(private val appContext: Context) : SQLiteOpen
         db.execSQL("CREATE TABLE originals (source_uri TEXT PRIMARY KEY, local_path TEXT NOT NULL, name TEXT NOT NULL, byte_size INTEGER NOT NULL, captured_at INTEGER NOT NULL, photo_id TEXT, authorized INTEGER NOT NULL DEFAULT 0)")
     }
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {}
-    @Synchronized fun expireOldOriginals(now: Long = System.currentTimeMillis()) {
-        val cutoff = now - 7L * 24 * 60 * 60 * 1000
-        readableDatabase.rawQuery("SELECT source_uri,local_path FROM originals WHERE captured_at<=?", arrayOf(cutoff.toString())).use { cursor ->
-            while (cursor.moveToNext()) {
-                val file = File(cursor.getString(1)).canonicalFile
-                val root = File(appContext.filesDir, "photo-backup").canonicalFile
-                if (file.path.startsWith(root.path + File.separator)) file.delete()
-                writableDatabase.delete("originals", "source_uri=?", arrayOf(cursor.getString(0)))
-            }
-        }
-    }
     @Synchronized fun insert(uri: String, path: String, size: Long, name: String, capturedAt: Long) {
         val values = ContentValues().apply {
             put("source_uri",uri); put("local_path",path); put("name",name); put("byte_size",size); put("captured_at",capturedAt)
@@ -334,13 +322,7 @@ object PhotoBackupScheduler {
         )
     }
 
-    // Runs even without internet so the 20-day local retention rule is enforced offline.
-    fun scheduleMaintenance(context: Context) {
-        val request = PeriodicWorkRequestBuilder<PhotoBackupMaintenanceWorker>(24, TimeUnit.HOURS).build()
-        WorkManager.getInstance(context).enqueueUniquePeriodicWork(
-            "partypark-photo-local-retention", androidx.work.ExistingPeriodicWorkPolicy.KEEP, request
-        )
-    }
+
 }
 
 /** Uploads compressed thumbnails, commits metadata, and only then removes the local copy. */
@@ -381,14 +363,9 @@ class PhotoBackupWorker(context: Context, params: WorkerParameters) : Worker(con
         val store = PhotoBackupStore(applicationContext)
         val photo = store.all().firstOrNull()
         if (photo == null) {
-            val pendingOriginalBytes = originals.pendingBytes()
-            val original = originals.all().firstOrNull {
-                !it.photoId.isNullOrBlank() &&
-                    (it.authorized || pendingOriginalBytes < 100L * 1024 * 1024)
-            }
-                ?: return Result.success()
+            val original = originals.all().firstOrNull { !it.photoId.isNullOrBlank() } ?: return Result.success()
             val file = File(original.path)
-            if (System.currentTimeMillis() - original.capturedAt >= 7L * 24 * 60 * 60 * 1000 || !file.exists()) {
+            if (!file.exists()) {
                 originals.delete(original)
                 return Result.success()
             }
@@ -396,10 +373,7 @@ class PhotoBackupWorker(context: Context, params: WorkerParameters) : Worker(con
                 PhotoBackupApi.uploadPhoto(applicationContext,deviceToken,file,original.name,original.capturedAt,assetType="original",photoId=original.photoId,originalByteSize=original.size)
                 originals.removeAfterUpload(original)
                 PhotoBackupLogger.log(applicationContext,"UPLOAD","Original committed; private copy deleted")
-                val remainingBytes = originals.pendingBytes()
-                val hasEligibleOriginal = originals.all().any {
-                    !it.photoId.isNullOrBlank() && (it.authorized || remainingBytes < 100L * 1024 * 1024)
-                }
+                val hasEligibleOriginal = originals.all().any { !it.photoId.isNullOrBlank() }
                 if (hasEligibleOriginal) PhotoBackupScheduler.enqueue(applicationContext)
                 Result.success()
             } catch(error:Exception) {
@@ -410,11 +384,9 @@ class PhotoBackupWorker(context: Context, params: WorkerParameters) : Worker(con
         PhotoBackupLogger.log(applicationContext, "UPLOAD", "Starting ${photo.name}; bytes=${photo.size}; queue=${store.all().size}")
         val file = File(photo.path)
 
-        // Local retention is based on capture time and is enforced even when offline.
-        if (System.currentTimeMillis() - photo.capturedAt >= PHOTO_RETENTION_MS || !file.exists()) {
-            file.delete()
+        if (!file.exists()) {
             store.remove(photo.id)
-            if (store.all().isNotEmpty() || OriginalBackupStore(applicationContext).all().any { it.authorized }) PhotoBackupScheduler.enqueue(applicationContext)
+            if (store.all().isNotEmpty() || OriginalBackupStore(applicationContext).all().any { !it.photoId.isNullOrBlank() }) PhotoBackupScheduler.enqueue(applicationContext)
             return Result.success()
         }
 
@@ -427,10 +399,7 @@ class PhotoBackupWorker(context: Context, params: WorkerParameters) : Worker(con
             // Persist source history before deleting the pending row to prevent later re-uploads.
             store.markUploaded(photo)
             file.delete()
-            val remainingOriginalBytes = originalStore.pendingBytes()
-            val hasEligibleOriginal = originalStore.all().any {
-                !it.photoId.isNullOrBlank() && (it.authorized || remainingOriginalBytes < 100L * 1024 * 1024)
-            }
+            val hasEligibleOriginal = originalStore.all().any { !it.photoId.isNullOrBlank() }
             if (store.all().isNotEmpty() || hasEligibleOriginal) PhotoBackupScheduler.enqueue(applicationContext)
             Result.success()
         } catch (error: Exception) {
@@ -438,19 +407,5 @@ class PhotoBackupWorker(context: Context, params: WorkerParameters) : Worker(con
             Log.e("PhotoBackup", "Cloudflare/Drive upload paused: ${photo.name}", error)
             Result.success()
         }
-    }
-}
-
-/** Local-only cleanup; deliberately has no network constraint. */
-class PhotoBackupMaintenanceWorker(context: Context, params: WorkerParameters) : Worker(context, params) {
-    override fun doWork(): Result {
-        OriginalBackupStore(applicationContext).expireOldOriginals()
-        val store = PhotoBackupStore(applicationContext)
-        val cutoff = System.currentTimeMillis() - PHOTO_RETENTION_MS
-        store.all().filter { it.capturedAt <= cutoff }.forEach { photo ->
-            File(photo.path).delete()
-            store.remove(photo.id)
-        }
-        return Result.success()
     }
 }
