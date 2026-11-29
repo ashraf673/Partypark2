@@ -31,6 +31,8 @@ import com.google.firebase.database.ChildEventListener
 import com.google.firebase.database.DataSnapshot
 import com.google.firebase.database.DatabaseError
 import com.google.firebase.database.ValueEventListener
+import com.google.firebase.database.MutableData
+import com.google.firebase.database.Transaction
 import com.google.firebase.database.ktx.database
 import com.google.firebase.ktx.Firebase
 import org.webrtc.*
@@ -151,12 +153,34 @@ class StreamService : Service() {
                 "lastSeen" to System.currentTimeMillis()
             )
 
-            Firebase.database.reference
+            // Update status only while the registered device record still exists.
+            // updateChildren() creates missing nodes, which resurrected deleted devices
+            // as incomplete "Unknown Device" entries in Watchnow.
+            val deviceRef = Firebase.database.reference
                 .child("users")
                 .child(ownerUid)
                 .child("devices")
                 .child(deviceId)
-                .updateChildren(status)
+
+            deviceRef.runTransaction(object : Transaction.Handler {
+                override fun doTransaction(currentData: MutableData): Transaction.Result {
+                    if (!currentData.exists()) return Transaction.abort()
+                    status.forEach { (key, value) -> currentData.child(key).value = value }
+                    return Transaction.success(currentData)
+                }
+
+                override fun onComplete(
+                    error: DatabaseError?,
+                    committed: Boolean,
+                    currentData: DataSnapshot?
+                ) {
+                    if (error != null) {
+                        Log.w("Partypark", "Device status transaction failed", error.toException())
+                    } else if (!committed) {
+                        Log.d("Partypark", "Status skipped: device record was deleted or is not registered")
+                    }
+                }
+            }, false)
 
         } catch (e: Exception) {
             Log.e("Partypark", "Status update failed", e)
